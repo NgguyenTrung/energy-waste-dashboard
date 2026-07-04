@@ -2,24 +2,29 @@
 
 import { Amplify } from "aws-amplify";
 
-Amplify.configure(
-  {
-    Auth: {
-      Cognito: {
-        userPoolId:
-          "ap-southeast-1_OiGmvapoL",
-        userPoolClientId:
-          "42bod21u3a1g499u643mt056fm",
-        loginWith: {
-          email: true,
-        },
+const userPoolId =
+  process.env.NEXT_PUBLIC_COGNITO_USER_POOL_ID;
+
+const userPoolClientId =
+  process.env.NEXT_PUBLIC_COGNITO_CLIENT_ID;
+
+if (!userPoolId || !userPoolClientId) {
+  throw new Error(
+    "Thiếu Cognito User Pool ID hoặc App Client ID."
+  );
+}
+
+Amplify.configure({
+  Auth: {
+    Cognito: {
+      userPoolId,
+      userPoolClientId,
+      loginWith: {
+        email: true,
       },
     },
   },
-  {
-    ssr: true,
-  }
-);
+});
 
 export default function ConfigureAmplifyClientSide() {
   return null;
