@@ -19,26 +19,44 @@ type ApiErrorBody = {
   error?: string;
 };
 
+async function getJwtToken(): Promise<string> {
+  let session = await fetchAuthSession();
+
+  let token =
+    session.tokens?.idToken?.toString() ??
+    session.tokens?.accessToken?.toString();
+
+  if (!token) {
+    session = await fetchAuthSession({
+      forceRefresh: true,
+    });
+
+    token =
+      session.tokens?.idToken?.toString() ??
+      session.tokens?.accessToken?.toString();
+  }
+
+  if (!token) {
+    throw new Error(
+      "Phiên đăng nhập không có JWT. " +
+        "Hãy đăng xuất và đăng nhập lại."
+    );
+  }
+
+  return token;
+}
+
 export async function apiGet<T>(
   path: string
 ): Promise<T> {
-  const session = await fetchAuthSession();
-
-  const accessToken =
-    session.tokens?.accessToken?.toString();
-
-  if (!accessToken) {
-    throw new Error(
-      "Không tìm thấy JWT. Vui lòng đăng nhập lại."
-    );
-  }
+  const jwtToken = await getJwtToken();
 
   const response = await fetch(
     `${API_BASE_URL}${path}`,
     {
       method: "GET",
       headers: {
-        Authorization: `Bearer ${accessToken}`,
+        Authorization: `Bearer ${jwtToken}`,
         Accept: "application/json",
       },
       cache: "no-store",
