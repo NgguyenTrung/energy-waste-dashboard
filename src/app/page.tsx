@@ -21,12 +21,11 @@ type SignedInUser = {
   email: string;
 };
 
+/**
+ * Kiểm tra người dùng hiện tại và xác nhận
+ * phiên đăng nhập thực sự có JWT.
+ */
 async function loadValidUser(): Promise<SignedInUser> {
-  /*
-   * Quan trọng:
-   * Không chỉ kiểm tra getCurrentUser().
-   * Phiên phải thật sự có JWT thì mới cho mở Dashboard.
-   */
   const session = await fetchAuthSession();
 
   const idToken =
@@ -54,20 +53,19 @@ async function loadValidUser(): Promise<SignedInUser> {
   };
 }
 
+/**
+ * Xóa phiên đăng nhập cũ hoặc phiên không hợp lệ.
+ */
 async function clearInvalidSession(): Promise<void> {
   try {
     await signOut();
   } catch {
-    /*
-     * Bỏ qua lỗi vì mục tiêu là đưa giao diện
-     * về màn hình đăng nhập.
-     */
+    // Bỏ qua nếu hiện tại chưa có phiên đăng nhập.
   }
 }
 
 export default function Home() {
-  const [email, setEmail] =
-    useState("");
+  const [email, setEmail] = useState("");
 
   const [password, setPassword] =
     useState("");
@@ -92,10 +90,6 @@ export default function Home() {
 
         setUser(currentUser);
       } catch {
-        /*
-         * Có thông tin user nhưng không có JWT
-         * thì xem như phiên không hợp lệ.
-         */
         await clearInvalidSession();
         setUser(null);
       } finally {
@@ -114,43 +108,49 @@ export default function Home() {
     setLoading(true);
     setError("");
 
+    const normalizedEmail =
+      email.trim().toLowerCase();
+
     try {
       /*
-       * Xóa phiên hỏng còn sót trước khi
-       * bắt đầu một lần đăng nhập mới.
+       * Xóa phiên cũ trước khi thực hiện
+       * một lần đăng nhập mới.
        */
       await clearInvalidSession();
 
+      /*
+       * Dùng đúng flow đã đăng nhập thành công
+       * bằng AWS CLI:
+       *
+       * USER_PASSWORD_AUTH
+       */
       const result = await signIn({
-        username:
-          email.trim().toLowerCase(),
+        username: normalizedEmail,
         password,
         options: {
-          authFlowType: "USER_AUTH",
-          preferredChallenge: "PASSWORD",
+          authFlowType: "USER_PASSWORD_AUTH",
         },
       });
 
-      if (
-        !result.isSignedIn ||
-        result.nextStep.signInStep !== "DONE"
-      ) {
+      if (!result.isSignedIn) {
         throw new Error(
           `Cognito yêu cầu bước tiếp theo: ${result.nextStep.signInStep}`
         );
       }
 
       /*
-       * Sau đăng nhập, phải kiểm tra lại JWT.
-       * Không có JWT thì không mở Dashboard.
+       * Sau khi đăng nhập, kiểm tra lại JWT
+       * trước khi hiển thị Dashboard.
        */
       const currentUser =
         await loadValidUser();
 
       setUser(currentUser);
       setPassword("");
+      setError("");
     } catch (requestError) {
       await clearInvalidSession();
+
       setUser(null);
 
       setError(
@@ -164,10 +164,6 @@ export default function Home() {
   }
 
   async function handleSignOut() {
-    /*
-     * Xóa giao diện trước, bảo đảm người dùng
-     * luôn quay về trang đăng nhập.
-     */
     setUser(null);
     setEmail("");
     setPassword("");
@@ -176,10 +172,7 @@ export default function Home() {
     try {
       await signOut();
     } catch {
-      /*
-       * Không để lỗi signOut giữ người dùng
-       * lại trên Dashboard.
-       */
+      // Vẫn giữ giao diện ở trang đăng nhập.
     }
   }
 
@@ -230,13 +223,14 @@ export default function Home() {
         <input
           id="email"
           type="email"
-          autoComplete="username"
+          autoComplete="email"
           value={email}
           onChange={(event) =>
             setEmail(event.target.value)
           }
           required
-          className="mt-2 w-full rounded-lg border border-slate-300 px-4 py-2 outline-none focus:border-emerald-600"
+          disabled={loading}
+          className="mt-2 w-full rounded-lg border border-slate-300 px-4 py-2 outline-none focus:border-emerald-600 disabled:cursor-not-allowed disabled:bg-slate-100"
         />
 
         <label
@@ -255,11 +249,15 @@ export default function Home() {
             setPassword(event.target.value)
           }
           required
-          className="mt-2 w-full rounded-lg border border-slate-300 px-4 py-2 outline-none focus:border-emerald-600"
+          disabled={loading}
+          className="mt-2 w-full rounded-lg border border-slate-300 px-4 py-2 outline-none focus:border-emerald-600 disabled:cursor-not-allowed disabled:bg-slate-100"
         />
 
         {error && (
-          <div className="mt-4 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700">
+          <div
+            role="alert"
+            className="mt-4 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700"
+          >
             {error}
           </div>
         )}

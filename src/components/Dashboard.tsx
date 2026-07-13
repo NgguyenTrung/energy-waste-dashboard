@@ -6,9 +6,21 @@ import {
   useState,
 } from "react";
 
-import { apiGet } from "@/lib/api";
+import {
+  apiGetAlerts,
+  apiGetReportDownload,
+  apiGetReports,
+  apiGetRoom,
+  apiGetTelemetry,
+} from "@/lib/api";
 
 type DataItem = Record<string, unknown>;
+
+type RoomResponse = {
+  room?: DataItem;
+  message?: string;
+  requestedBy?: string;
+};
 
 type ListResponse = {
   success?: boolean;
@@ -16,14 +28,17 @@ type ListResponse = {
   roomId?: string;
   items?: DataItem[];
   message?: string;
+  requestedBy?: string;
 };
 
-type ReportDetailResponse = {
-  success?: boolean;
-  item?: DataItem;
+type ReportDownloadResponse = {
+  roomId?: string;
+  reportDate?: string;
+  fileName?: string;
   downloadUrl?: string;
   expiresIn?: number;
   message?: string;
+  requestedBy?: string;
 };
 
 type DashboardProps = {
@@ -50,6 +65,39 @@ function displayValue(
   return String(value);
 }
 
+function getRecord(
+  value: unknown
+): Record<string, unknown> | null {
+  if (
+    typeof value === "object" &&
+    value !== null &&
+    !Array.isArray(value)
+  ) {
+    return value as Record<string, unknown>;
+  }
+
+  return null;
+}
+
+function getFirstValue(
+  item: DataItem,
+  keys: string[]
+): unknown {
+  for (const key of keys) {
+    const value = item[key];
+
+    if (
+      value !== null &&
+      value !== undefined &&
+      value !== ""
+    ) {
+      return value;
+    }
+  }
+
+  return undefined;
+}
+
 function getRoomId(item: DataItem): string {
   if (typeof item.roomId === "string") {
     return item.roomId;
@@ -68,6 +116,10 @@ function getRoomId(item: DataItem): string {
 function getReportDate(
   item: DataItem
 ): string {
+  if (typeof item.reportDate === "string") {
+    return item.reportDate;
+  }
+
   if (typeof item.date === "string") {
     return item.date;
   }
@@ -80,6 +132,60 @@ function getReportDate(
   }
 
   return "";
+}
+
+function getTimestamp(
+  item: DataItem
+): string {
+  const directTimestamp = getFirstValue(
+    item,
+    [
+      "timestamp",
+      "createdAt",
+      "generatedAt",
+    ]
+  );
+
+  if (directTimestamp !== undefined) {
+    return displayValue(directTimestamp);
+  }
+
+  if (typeof item.SK === "string") {
+    const prefixes = [
+      "TELEMETRY#",
+      "ALERT#",
+    ];
+
+    for (const prefix of prefixes) {
+      if (item.SK.startsWith(prefix)) {
+        return item.SK.replace(prefix, "");
+      }
+    }
+  }
+
+  return "-";
+}
+
+function getReportSummaryValue(
+  report: DataItem,
+  keys: string[]
+): unknown {
+  const directValue = getFirstValue(
+    report,
+    keys
+  );
+
+  if (directValue !== undefined) {
+    return directValue;
+  }
+
+  const summary = getRecord(report.summary);
+
+  if (!summary) {
+    return undefined;
+  }
+
+  return getFirstValue(summary, keys);
 }
 
 function SummaryCard({
@@ -146,59 +252,79 @@ export default function Dashboard({
       setError("");
 
       try {
+        /*
+         * Các hàm dưới đây đã tạo đúng URL:
+         *
+         * GET /rooms/{roomId}
+         * GET /rooms/{roomId}/telemetry
+         * GET /rooms/{roomId}/alerts
+         * GET /rooms/{roomId}/reports
+         */
         const [
-          roomsResult,
+          roomResult,
           telemetryResult,
           alertsResult,
           reportsResult,
         ] = await Promise.all([
-          apiGet<ListResponse>("/rooms"),
-
-          apiGet<ListResponse>(
-            `/telemetry?roomId=${encodeURIComponent(
-              selectedRoom
-            )}&limit=20`
+          apiGetRoom<RoomResponse>(
+            selectedRoom
           ),
 
-          apiGet<ListResponse>(
-            `/alerts?roomId=${encodeURIComponent(
-              selectedRoom
-            )}&limit=20`
+          apiGetTelemetry<ListResponse>(
+            selectedRoom,
+            20
           ),
 
-          apiGet<ListResponse>("/reports"),
+          apiGetAlerts<ListResponse>(
+            selectedRoom,
+            20
+          ),
+
+          apiGetReports<ListResponse>(
+            selectedRoom,
+            20
+          ),
         ]);
 
-        const roomItems =
-          roomsResult.items ?? [];
+        /*
+         * API room trả về:
+         *
+         * {
+         *   "room": {...}
+         * }
+         *
+         * Chuyển thành mảng để tiếp tục dùng
+         * cho dropdown và SummaryCard.
+         */
+        const roomItems = roomResult.room
+          ? [roomResult.room]
+          : [];
 
         setRooms(roomItems);
 
         setTelemetry(
-          telemetryResult.items ?? []
+          Array.isArray(telemetryResult.items)
+            ? telemetryResult.items
+            : []
         );
 
         setAlerts(
-          alertsResult.items ?? []
+          Array.isArray(alertsResult.items)
+            ? alertsResult.items
+            : []
         );
 
         setReports(
-          reportsResult.items ?? []
+          Array.isArray(reportsResult.items)
+            ? reportsResult.items
+            : []
         );
-
-        if (
-          roomItems.length > 0 &&
-          !roomItems.some(
-            (room) =>
-              getRoomId(room) ===
-              selectedRoom
-          )
-        ) {
-          setSelectedRoom(
-            getRoomId(roomItems[0])
-          );
-        }
       } catch (requestError) {
+        setRooms([]);
+        setTelemetry([]);
+        setAlerts([]);
+        setReports([]);
+
         setError(
           requestError instanceof Error
             ? requestError.message
@@ -223,7 +349,7 @@ export default function Dashboard({
 
     if (!reportDate) {
       setError(
-        "Metadata báo cáo không có ngày hợp lệ."
+        "Metadata báo cáo không có reportDate hợp lệ."
       );
 
       return;
@@ -232,6 +358,10 @@ export default function Dashboard({
     setDownloadingDate(reportDate);
     setError("");
 
+    /*
+     * Mở tab trước khi gọi API để trình duyệt
+     * không chặn popup sau thao tác bất đồng bộ.
+     */
     const downloadTab = window.open(
       "about:blank",
       "_blank"
@@ -242,11 +372,18 @@ export default function Dashboard({
     }
 
     try {
+      /*
+       * Route đúng:
+       *
+       * GET /rooms/{roomId}/reports/
+       *     {reportDate}/download
+       */
       const result =
-        await apiGet<ReportDetailResponse>(
-          `/reports/${encodeURIComponent(
-            reportDate
-          )}`
+        await apiGetReportDownload<
+          ReportDownloadResponse
+        >(
+          selectedRoom,
+          reportDate
         );
 
       if (!result.downloadUrl) {
@@ -359,9 +496,11 @@ export default function Dashboard({
                     value={roomId}
                   >
                     {displayValue(
-                      room.roomName ??
-                        room.name ??
-                        roomId
+                      getFirstValue(room, [
+                        "roomName",
+                        "name",
+                      ]),
+                      roomId
                     )}
                   </option>
                 );
@@ -373,15 +512,21 @@ export default function Dashboard({
               onClick={() =>
                 void loadDashboard()
               }
-              className="rounded-lg bg-white px-4 py-2 text-sm font-semibold text-emerald-700"
+              disabled={loading}
+              className="rounded-lg bg-white px-4 py-2 text-sm font-semibold text-emerald-700 disabled:cursor-not-allowed disabled:opacity-60"
             >
-              Làm mới
+              {loading
+                ? "Đang tải..."
+                : "Làm mới"}
             </button>
           </div>
         </section>
 
         {error && (
-          <div className="rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700">
+          <div
+            role="alert"
+            className="rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700"
+          >
             {error}
           </div>
         )}
@@ -432,18 +577,23 @@ export default function Dashboard({
                       <th className="px-6 py-3">
                         Thời gian
                       </th>
+
                       <th className="px-6 py-3">
                         Thiết bị
                       </th>
+
                       <th className="px-6 py-3">
                         Công suất
                       </th>
+
                       <th className="px-6 py-3">
                         Trạng thái
                       </th>
+
                       <th className="px-6 py-3">
                         Có người
                       </th>
+
                       <th className="px-6 py-3">
                         Lãng phí
                       </th>
@@ -460,40 +610,68 @@ export default function Dashboard({
                           )}
                         >
                           <td className="whitespace-nowrap px-6 py-3">
-                            {displayValue(
-                              item.timestamp
-                            )}
+                            {getTimestamp(item)}
                           </td>
 
                           <td className="px-6 py-3">
                             {displayValue(
-                              item.deviceName ??
-                                item.deviceId
+                              getFirstValue(
+                                item,
+                                [
+                                  "deviceName",
+                                  "deviceId",
+                                  "sensorId",
+                                ]
+                              )
                             )}
                           </td>
 
                           <td className="px-6 py-3 font-medium">
                             {displayValue(
-                              item.powerW
+                              getFirstValue(
+                                item,
+                                [
+                                  "powerW",
+                                  "power",
+                                ]
+                              )
                             )}{" "}
                             W
                           </td>
 
                           <td className="px-6 py-3">
                             {displayValue(
-                              item.deviceStatus
+                              getFirstValue(
+                                item,
+                                [
+                                  "deviceStatus",
+                                  "deviceState",
+                                ]
+                              )
                             )}
                           </td>
 
                           <td className="px-6 py-3">
                             {displayValue(
-                              item.occupancy
+                              getFirstValue(
+                                item,
+                                [
+                                  "occupancy",
+                                  "occupied",
+                                ]
+                              )
                             )}
                           </td>
 
                           <td className="px-6 py-3">
                             {displayValue(
-                              item.isWaste
+                              getFirstValue(
+                                item,
+                                [
+                                  "isWaste",
+                                  "wasteDetected",
+                                ]
+                              )
                             )}
                           </td>
                         </tr>
@@ -529,12 +707,15 @@ export default function Dashboard({
                       <th className="px-6 py-3">
                         Thời gian
                       </th>
+
                       <th className="px-6 py-3">
                         Thiết bị
                       </th>
+
                       <th className="px-6 py-3">
                         Công suất
                       </th>
+
                       <th className="px-6 py-3">
                         Nội dung
                       </th>
@@ -551,30 +732,45 @@ export default function Dashboard({
                           )}
                         >
                           <td className="whitespace-nowrap px-6 py-3">
-                            {displayValue(
-                              item.timestamp
-                            )}
+                            {getTimestamp(item)}
                           </td>
 
                           <td className="px-6 py-3">
                             {displayValue(
-                              item.deviceName ??
-                                item.deviceId
+                              getFirstValue(
+                                item,
+                                [
+                                  "deviceName",
+                                  "deviceId",
+                                  "sensorId",
+                                ]
+                              )
                             )}
                           </td>
 
                           <td className="px-6 py-3 font-medium text-red-600">
                             {displayValue(
-                              item.powerW
+                              getFirstValue(
+                                item,
+                                [
+                                  "powerW",
+                                  "power",
+                                ]
+                              )
                             )}{" "}
                             W
                           </td>
 
                           <td className="px-6 py-3">
                             {displayValue(
-                              item.message ??
-                                item.reason ??
-                                "Phát hiện lãng phí điện"
+                              getFirstValue(
+                                item,
+                                [
+                                  "message",
+                                  "reason",
+                                ]
+                              ),
+                              "Phát hiện lãng phí điện"
                             )}
                           </td>
                         </tr>
@@ -610,18 +806,23 @@ export default function Dashboard({
                       <th className="px-6 py-3">
                         Ngày
                       </th>
+
                       <th className="px-6 py-3">
                         Telemetry
                       </th>
+
                       <th className="px-6 py-3">
                         Alerts
                       </th>
+
                       <th className="px-6 py-3">
                         Điện năng
                       </th>
+
                       <th className="px-6 py-3">
                         Công suất TB
                       </th>
+
                       <th className="px-6 py-3">
                         Thao tác
                       </th>
@@ -649,26 +850,50 @@ export default function Dashboard({
 
                             <td className="px-6 py-3">
                               {displayValue(
-                                item.telemetryCount
+                                getReportSummaryValue(
+                                  item,
+                                  [
+                                    "telemetryCount",
+                                    "totalTelemetry",
+                                  ]
+                                )
                               )}
                             </td>
 
                             <td className="px-6 py-3">
                               {displayValue(
-                                item.alertCount
+                                getReportSummaryValue(
+                                  item,
+                                  [
+                                    "alertCount",
+                                    "totalAlerts",
+                                  ]
+                                )
                               )}
                             </td>
 
                             <td className="px-6 py-3">
                               {displayValue(
-                                item.totalEnergyKwh
+                                getReportSummaryValue(
+                                  item,
+                                  [
+                                    "totalEnergyKwh",
+                                    "energyKwh",
+                                  ]
+                                )
                               )}{" "}
                               kWh
                             </td>
 
                             <td className="px-6 py-3">
                               {displayValue(
-                                item.averagePowerW
+                                getReportSummaryValue(
+                                  item,
+                                  [
+                                    "averagePowerW",
+                                    "avgPowerW",
+                                  ]
+                                )
                               )}{" "}
                               W
                             </td>
@@ -682,10 +907,11 @@ export default function Dashboard({
                                   )
                                 }
                                 disabled={
+                                  !reportDate ||
                                   downloadingDate ===
-                                  reportDate
+                                    reportDate
                                 }
-                                className="rounded-lg bg-slate-900 px-4 py-2 text-xs font-semibold text-white disabled:opacity-50"
+                                className="rounded-lg bg-slate-900 px-4 py-2 text-xs font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50"
                               >
                                 {downloadingDate ===
                                 reportDate
