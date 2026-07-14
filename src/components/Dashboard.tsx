@@ -98,6 +98,176 @@ function getFirstValue(
   return undefined;
 }
 
+/*
+ * Chuyển nhiều dạng dữ liệu về boolean.
+ *
+ * Hỗ trợ:
+ * true / false
+ * 1 / 0
+ * "true" / "false"
+ * "yes" / "no"
+ * "có" / "không"
+ */
+function parseBooleanValue(
+  value: unknown
+): boolean | null {
+  if (typeof value === "boolean") {
+    return value;
+  }
+
+  if (typeof value === "number") {
+    if (value === 1) {
+      return true;
+    }
+
+    if (value === 0) {
+      return false;
+    }
+  }
+
+  if (typeof value === "string") {
+    const normalizedValue = value
+      .trim()
+      .toLowerCase();
+
+    if (
+      [
+        "true",
+        "1",
+        "yes",
+        "on",
+        "occupied",
+        "presence",
+        "có",
+      ].includes(normalizedValue)
+    ) {
+      return true;
+    }
+
+    if (
+      [
+        "false",
+        "0",
+        "no",
+        "off",
+        "unoccupied",
+        "absence",
+        "không",
+      ].includes(normalizedValue)
+    ) {
+      return false;
+    }
+  }
+
+  return null;
+}
+
+/*
+ * Lấy giá trị số từ một object.
+ */
+function getNumberValue(
+  item: DataItem | undefined,
+  keys: string[],
+  fallback: number
+): number {
+  if (!item) {
+    return fallback;
+  }
+
+  const rawValue = getFirstValue(
+    item,
+    keys
+  );
+
+  const numberValue =
+    typeof rawValue === "number"
+      ? rawValue
+      : Number(rawValue);
+
+  if (!Number.isFinite(numberValue)) {
+    return fallback;
+  }
+
+  return numberValue;
+}
+
+/*
+ * Xác định telemetry có phải là
+ * trường hợp lãng phí điện hay không.
+ *
+ * Ưu tiên dùng isWaste hoặc wasteDetected
+ * nếu backend đã trả về.
+ *
+ * Nếu chưa có, frontend tự tính:
+ *
+ * deviceStatus = ON
+ * occupancy = false
+ * power >= thresholdPower
+ */
+function detectTelemetryWaste(
+  item: DataItem,
+  thresholdPower: number
+): boolean | null {
+  const explicitWasteValue =
+    parseBooleanValue(
+      getFirstValue(item, [
+        "isWaste",
+        "wasteDetected",
+        "waste",
+      ])
+    );
+
+  if (explicitWasteValue !== null) {
+    return explicitWasteValue;
+  }
+
+  const deviceStatus = String(
+    getFirstValue(item, [
+      "deviceStatus",
+      "deviceState",
+      "status",
+    ]) ?? ""
+  )
+    .trim()
+    .toUpperCase();
+
+  const occupancy = parseBooleanValue(
+    getFirstValue(item, [
+      "occupancy",
+      "occupied",
+      "presence",
+    ])
+  );
+
+  const rawPower = getFirstValue(
+    item,
+    [
+      "powerW",
+      "power",
+      "currentPower",
+    ]
+  );
+
+  const power =
+    typeof rawPower === "number"
+      ? rawPower
+      : Number(rawPower);
+
+  if (
+    !deviceStatus ||
+    occupancy === null ||
+    !Number.isFinite(power)
+  ) {
+    return null;
+  }
+
+  return (
+    deviceStatus === "ON" &&
+    occupancy === false &&
+    power >= thresholdPower
+  );
+}
+
 function getRoomId(item: DataItem): string {
   if (typeof item.roomId === "string") {
     return item.roomId;
@@ -246,20 +416,37 @@ export default function Dashboard({
   const [downloadingDate, setDownloadingDate] =
     useState("");
 
+  /*
+   * Tìm dữ liệu của phòng đang chọn.
+   */
+  const selectedRoomItem = rooms.find(
+    (room) =>
+      getRoomId(room) === selectedRoom
+  );
+
+  /*
+   * Đọc ngưỡng công suất từ dữ liệu phòng.
+   *
+   * Nếu không tìm thấy thì dùng mặc định 100 W.
+   */
+  const wasteThreshold = getNumberValue(
+    selectedRoomItem,
+    [
+      "thresholdPower",
+      "thresholdPowerW",
+      "powerThreshold",
+      "wasteThreshold",
+      "threshold",
+    ],
+    100
+  );
+
   const loadDashboard = useCallback(
     async () => {
       setLoading(true);
       setError("");
 
       try {
-        /*
-         * Các hàm dưới đây đã tạo đúng URL:
-         *
-         * GET /rooms/{roomId}
-         * GET /rooms/{roomId}/telemetry
-         * GET /rooms/{roomId}/alerts
-         * GET /rooms/{roomId}/reports
-         */
         const [
           roomResult,
           telemetryResult,
@@ -286,16 +473,6 @@ export default function Dashboard({
           ),
         ]);
 
-        /*
-         * API room trả về:
-         *
-         * {
-         *   "room": {...}
-         * }
-         *
-         * Chuyển thành mảng để tiếp tục dùng
-         * cho dropdown và SummaryCard.
-         */
         const roomItems = roomResult.room
           ? [roomResult.room]
           : [];
@@ -358,10 +535,6 @@ export default function Dashboard({
     setDownloadingDate(reportDate);
     setError("");
 
-    /*
-     * Mở tab trước khi gọi API để trình duyệt
-     * không chặn popup sau thao tác bất đồng bộ.
-     */
     const downloadTab = window.open(
       "about:blank",
       "_blank"
@@ -372,12 +545,6 @@ export default function Dashboard({
     }
 
     try {
-      /*
-       * Route đúng:
-       *
-       * GET /rooms/{roomId}/reports/
-       *     {reportDate}/download
-       */
       const result =
         await apiGetReportDownload<
           ReportDownloadResponse
@@ -459,6 +626,11 @@ export default function Dashboard({
             <p className="mt-2 text-sm text-emerald-50">
               Theo dõi điện năng, cảnh báo lãng phí
               và báo cáo hằng ngày.
+            </p>
+
+            <p className="mt-2 text-xs text-emerald-100">
+              Ngưỡng phát hiện lãng phí:{" "}
+              {wasteThreshold} W
             </p>
           </div>
 
@@ -602,80 +774,92 @@ export default function Dashboard({
 
                   <tbody className="divide-y divide-slate-100">
                     {telemetry.map(
-                      (item, index) => (
-                        <tr
-                          key={displayValue(
-                            item.SK,
-                            String(index)
-                          )}
-                        >
-                          <td className="whitespace-nowrap px-6 py-3">
-                            {getTimestamp(item)}
-                          </td>
+                      (item, index) => {
+                        const wasteStatus =
+                          detectTelemetryWaste(
+                            item,
+                            wasteThreshold
+                          );
 
-                          <td className="px-6 py-3">
-                            {displayValue(
-                              getFirstValue(
-                                item,
-                                [
-                                  "deviceName",
-                                  "deviceId",
-                                  "sensorId",
-                                ]
-                              )
+                        return (
+                          <tr
+                            key={displayValue(
+                              item.SK,
+                              String(index)
                             )}
-                          </td>
+                          >
+                            <td className="whitespace-nowrap px-6 py-3">
+                              {getTimestamp(item)}
+                            </td>
 
-                          <td className="px-6 py-3 font-medium">
-                            {displayValue(
-                              getFirstValue(
-                                item,
-                                [
-                                  "powerW",
-                                  "power",
-                                ]
-                              )
-                            )}{" "}
-                            W
-                          </td>
+                            <td className="px-6 py-3">
+                              {displayValue(
+                                getFirstValue(
+                                  item,
+                                  [
+                                    "deviceName",
+                                    "deviceId",
+                                    "sensorId",
+                                  ]
+                                )
+                              )}
+                            </td>
 
-                          <td className="px-6 py-3">
-                            {displayValue(
-                              getFirstValue(
-                                item,
-                                [
-                                  "deviceStatus",
-                                  "deviceState",
-                                ]
-                              )
-                            )}
-                          </td>
+                            <td className="px-6 py-3 font-medium">
+                              {displayValue(
+                                getFirstValue(
+                                  item,
+                                  [
+                                    "powerW",
+                                    "power",
+                                  ]
+                                )
+                              )}{" "}
+                              W
+                            </td>
 
-                          <td className="px-6 py-3">
-                            {displayValue(
-                              getFirstValue(
-                                item,
-                                [
-                                  "occupancy",
-                                  "occupied",
-                                ]
-                              )
-                            )}
-                          </td>
+                            <td className="px-6 py-3">
+                              {displayValue(
+                                getFirstValue(
+                                  item,
+                                  [
+                                    "deviceStatus",
+                                    "deviceState",
+                                  ]
+                                )
+                              )}
+                            </td>
 
-                          <td className="px-6 py-3">
-                            {displayValue(
-                              getFirstValue(
-                                item,
-                                [
-                                  "isWaste",
-                                  "wasteDetected",
-                                ]
-                              )
-                            )}
-                          </td>
-                        </tr>
-                      )
+                            <td className="px-6 py-3">
+                              {displayValue(
+                                getFirstValue(
+                                  item,
+                                  [
+                                    "occupancy",
+                                    "occupied",
+                                  ]
+                                )
+                              )}
+                            </td>
+
+                            <td className="px-6 py-3">
+                              {wasteStatus === null ? (
+                                <span className="text-slate-400">
+                                  -
+                                </span>
+                              ) : wasteStatus ? (
+                                <span className="inline-flex rounded-full bg-red-100 px-3 py-1 text-xs font-semibold text-red-700">
+                                  Có
+                                </span>
+                              ) : (
+                                <span className="inline-flex rounded-full bg-emerald-100 px-3 py-1 text-xs font-semibold text-emerald-700">
+                                  Không
+                                </span>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      }
                     )}
 
                     {telemetry.length === 0 && (
